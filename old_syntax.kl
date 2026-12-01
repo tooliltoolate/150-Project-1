@@ -1,0 +1,73 @@
+let dummy: IO Unit = pureIO unit;
+let main = dummy;
+
+
+type Pair a b = PairC a b;
+type Triple a b c = TripleC a b c;
+type Either a b = LeftC a | RightC b;
+type NonemptyList a = SingletonC a | ConsC a (NonemptyList a);
+
+type Null = Null;
+type Number = C Float;
+
+# Program ::= Statement* EOF
+# EOF is consumed by the parser and is not stored in the AST.
+type Program = C [Statement];
+
+type Statement = LetStmtC LetStmt | IfStmtC IfStmt | WhileStmtC WhileStmt | BlockStmtC Block | ExpressionStmtC ExprStmt;
+type LetStmt = C Identifier (Maybe TypeAnn) Expr;
+type TypeAnn = C Type;
+type IfStmt = C Expr Block (Maybe Block);
+type WhileStmt = C Expr Block;
+type Block = C [Statement];
+type ExprStmt = C Expr;
+
+type Expr = C Assignment;
+type Assignment = AssignC Identifier Assignment | LogicalOrC LogicalOr;
+
+type LogicalOr = C (NonemptyList LogicalAnd);
+type LogicalAnd = C (NonemptyList Equality);
+
+type Equality = C Comparison [Pair EqualityOp Comparison];
+type EqualityOp = StrictEqualOpC | StrictNotEqualOpC;
+
+type Comparison = C Addition [Pair ComparisonOp Addition];
+type ComparisonOp = LessThanOpC | LessOrEqualOpC | GreaterThanOpC | GreaterOrEqualOpC;
+
+type Addition = C Multiplication [Pair AdditiveOp Multiplication];
+type AdditiveOp = AddOpC | SubtractOpC;
+
+type Multiplication = C Unary [Pair MultiplicativeOp Unary];
+type MultiplicativeOp = MultiplyOpC | DivideOpC;
+
+type Unary = LogicalNotC Unary | ArithmeticNegateC Unary | UnaryPostfixC Postfix;
+type Postfix = C Primary [PostfixSuffix];
+type PostfixSuffix = CallSuffixNodeC CallSuffix | FieldSuffixNodeC FieldSuffix;
+type CallSuffix = C (Maybe Arguments);
+type FieldSuffix = C Identifier;
+type Arguments = C (NonemptyList Expr);
+
+# The literal/value types Number, String, and Bool may be supplied by the
+# language runtime; these declarations assume they are available.
+type Primary = ArrowFunctionPrimaryC ArrowFunction
+             | NumberLiteralC Number
+             | StringLiteralC String
+             | BooleanLiteralC Bool
+             | NullLiteralC Null
+             | IdentifierPrimaryC Identifier
+             | ParenthesizedC Expr
+             | RecordPrimaryC Record;
+
+type ArrowFunction = C (Maybe Parameters) Type Expr;
+type Parameters = C (NonemptyList Parameter);
+type Parameter = C Identifier Type;
+type Record = C [RecordField];
+type RecordField = C Identifier Expr;
+
+type Type = PrimitiveTypeNodeC PrimitiveType | FunctionTypeNodeC FunctionType | RecordTypeNodeC RecordType;
+type PrimitiveType = NumberTypeC Number | BooleanTypeC Bool | StringTypeC String | NullTypeC Null;
+type FunctionType = C (Maybe TypeParameters) Type;
+type TypeParameters = C (NonemptyList TypeParameter);
+type TypeParameter = C Identifier Type;
+type RecordType = C [TypeField];
+type TypeField = C Identifier Type;

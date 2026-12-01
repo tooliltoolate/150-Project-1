@@ -1,0 +1,50 @@
+let dummy: IO Unit = pureIO unit;
+let main = dummy;
+
+# I add C to the end of every constructor name
+type Statement = LetC LetStmt | IfC IfStmt | WhileC WhileStmt | BlockC Block | ExprC ExprStmt;
+
+type Pair a b = Pair x y;
+type Triple a b c = Triple x y z;
+type Either a b = Left x | Right y;
+type NonemptyList a = Singleton a | Cons a (NonemptyList a); #idk if well ever use this
+type Null = Null;
+type Number = C Float;
+
+alias Program = Statement;
+alias TypeAnn = Type;
+type Type = PrimitiveTypeC PrimitiveType | FunctionTypeC FunctionType | RecordTypeC RecordType;
+type IfStmt = C Expr Block (Maybe Block);
+type WhileStmt = C Expr Block;
+alias Block = [Statement]; 
+alias ExprStmt = Expr;
+
+alias Expr = Assignment;
+type Assignment = C Identifier (Either Assignment LogicalOr);
+alias LogicalOr = [LogicalAnd]; # theres actually no null case
+alias LogicalAnd = [Equality]; # theres actually no null case
+alias Equality = [Comparison];
+alias Comparison = [Addition];
+alias Addition = [Multiplication];
+alias Multiplication = [Unary];
+type Unary = Either Unary Postfix;
+type Postfix = C Primary (Either CallSuffix FieldSuffix);
+alias CallSuffix = Maybe Arguments;
+alias FieldSuffix = Identifier;
+alias Arguments = [Expr];
+
+type Primary = ArrowC ArrowFunction | NumberC Number | StringC String | BoolC Bool | NullC Null | IdentifierC Identifier | ExprC Expr | RecordC Record;
+
+type ArrowFunction = C (Maybe Parameters) Type Expr;
+alias Parameters = [Parameter];
+type Parameter = C Identifier Type;
+alias Record = [RecordField];
+type RecordField = C Identifier Expr;
+
+# type is already there above
+type PrimitiveType = NumberC Number | BoolC Bool | StringC String | NullC Null;
+type FunctionType = C (Maybe TypeParameters) Type;
+alias TypeParameters = [TypeParameter];
+type TypeParameter = C Identifier Type;
+alias RecordType = [TypeField];
+type TypeField = C Identifier Type;

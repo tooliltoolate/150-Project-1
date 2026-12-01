@@ -1,0 +1,20 @@
+include "syntax.kl"; 
+
+type SemanticType = Num | Boolean | Str | Null | Function [SemanticType] SemanticType | Record [Pair Str SemanticType];
+
+type Scope = Scope (Identifier -> SemanticType);
+
+type TypeEnv = [Scope];
+
+type TypeResult a = TypeResult a TypeEnv | TypeError;
+type Checker a = Checker (TypeEnv -> TypeResult a);
+
+
+let checkExpr (expr: Expr): (Checker SemanticType) = TODO
+let checkStmt (stmt: Statement): (Checker Unit) = TODO
+let checkProgram (program: Program): (Checker Unit) = 
+    match (program) {
+        Program stmts => match (stmts) {
+            
+        }
+    };

@@ -1,0 +1,88 @@
+let dummy: IO Unit = pureIO unit;
+let main = dummy;
+
+
+type Pair a b = PairC a b;
+type Triple a b c = TripleC a b c;
+type Either a b = LeftC a | RightC b;
+
+type Null = Null;
+type Number = NumberC Float;
+type Identifier = IdentifierC String;
+
+# Program ::= Statement* EOF
+# EOF is consumed by the parser and is not stored in the AST.
+type Program = ProgramC [Statement];
+
+type Statement = LetStmtNodeC LetStmt | IfStmtNodeC IfStmt | WhileStmtNodeC WhileStmt | BlockStmtC Block | ExprStmtNodeC ExprStmt;
+type LetStmt = LetStmtC Identifier (Option TypeAnn) Expr;
+type TypeAnn = TypeAnnC Type;
+type IfStmt = IfStmtC Expr Block (Option Block);
+type WhileStmt = WhileStmtC Expr Block;
+type Block = BlockC [Statement];
+type ExprStmt = ExprStmtC Expr;
+
+type Expr = ExprC Assignment;
+
+# Assignment ::= Identifier "=" Assignment | LogicalOr
+# Already right-recursive, so `a = b = c` is `a = (b = c)`.
+type Assignment = AssignC Identifier Assignment | LogicalOrNodeC LogicalOr;
+
+# Binary operator levels. Every level is left-recursive, so repeated operators
+# are left-associative: a - b - c is (a - b) - c. Each level is the
+# left-recursive form of the specs  X ::= Y (op Y)*
+#
+#   LogicalOr      ::= LogicalOr "||" LogicalAnd | LogicalAnd
+#   LogicalAnd     ::= LogicalAnd "&&" Equality | Equality
+#   Equality       ::= Equality ("===" | "!==") Comparison | Comparison
+#   Comparison     ::= Comparison ("<" | "<=" | ">" | ">=") Addition | Addition
+#   Addition       ::= Addition ("+" | "-") Multiplication | Multiplication
+#   Multiplication ::= Multiplication ("*" | "/") Unary | Unary
+
+type LogicalOr = LogicalOrC LogicalOr LogicalAnd | LogicalOrBaseC LogicalAnd;
+type LogicalAnd = LogicalAndC LogicalAnd Equality | LogicalAndBaseC Equality;
+
+type Equality = EqualityC Equality EqualityOp Comparison | EqualityBaseC Comparison;
+type EqualityOp = StrictEqualOpC | StrictNotEqualOpC;
+
+type Comparison = ComparisonC Comparison ComparisonOp Addition | ComparisonBaseC Addition;
+type ComparisonOp = LessThanOpC | LessOrEqualOpC | GreaterThanOpC | GreaterOrEqualOpC;
+
+type Addition = AdditionC Addition AdditionOp Multiplication | AdditionBaseC Multiplication;
+type AdditionOp = AddOpC | SubtractOpC;
+
+type Multiplication = MultiplicationC Multiplication MultiplicationOp Unary | MultiplicationBaseC Unary;
+type MultiplicationOp = MultiplyOpC | DivideOpC;
+
+type Unary = LogicalNotC Unary | ArithmeticNegateC Unary | UnaryPostfixC Postfix;
+
+# Postfix ::= Primary (CallSuffix | FieldSuffix)*
+# A plain list: the suffixes are applied left to right, so there is no ambiguity.
+type Postfix = PostfixC Primary [PostfixSuffix];
+type PostfixSuffix = CallSuffixNodeC CallSuffix | FieldSuffixNodeC FieldSuffix;
+type CallSuffix = CallSuffixC [Expr];
+type FieldSuffix = FieldSuffixC Identifier;
+
+# The literal/value types String, Bool, and Identifier are assumed to be
+# supplied by the language runtime.
+type Primary = ArrowFunctionPrimaryC ArrowFunction
+             | NumberLiteralC Number
+             | StringLiteralC String
+             | BooleanLiteralC Bool
+             | NullLiteralC Null
+             | IdentifierPrimaryC Identifier
+             | ParenthesizedC Expr
+             | RecordPrimaryC Record;
+
+type ArrowFunction = ArrowFunctionC [Parameter] Type Expr;
+type Parameter = ParameterC Identifier Type;
+type Record = RecordC [RecordField];
+type RecordField = RecordFieldC Identifier Expr;
+
+type Type = PrimitiveTypeNodeC PrimitiveType | FunctionTypeNodeC FunctionType | RecordTypeNodeC RecordType;
+# Primitive types are just keywords, so they carry no data.
+type PrimitiveType = NumberTypeC | BooleanTypeC | StringTypeC | NullTypeC;
+type FunctionType = FunctionTypeC [TypeParameter] Type;
+type TypeParameter = TypeParameterC Identifier Type;
+type RecordType = RecordTypeC [TypeField];
+type TypeField = TypeFieldC Identifier Type;

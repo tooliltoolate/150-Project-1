@@ -1,0 +1,783 @@
+include "syntax.kl"; 
+
+type ParseResult a = ParseResult a String | ParseError;
+type Parser a = Parser (String -> ParseResult a);
+
+
+let parse (parser: Parser a) (input: String): ParseResult a = 
+    match (parser) {
+        Parser f => f input;
+    };
+
+# ============================================================
+# Monad instance: mapP, pureP, applyP, bindP
+# ============================================================
+
+let mapP (f: a -> b) (pa: Parser a): (Parser b) = 
+    Parser (fn input => match (parse pa input) {
+        ParseResult x rest => ParseResult (f x) rest;
+        _ => ParseError; # if error then error
+    });
+
+let pureP (x: a): (Parser a) = 
+    Parser (fn input =>
+        ParseResult x input
+    );
+
+let applyP (pf: Parser (a -> b)) (pa: Parser a): (Parser b) =
+    Parser (fn input =>
+        match (parse pf input) {
+            ParseResult f rest => parse (mapP f pa) rest;
+            _ => ParseError;
+        }
+    );
+
+let bindP (pa: Parser a) (f: a -> Parser b): (Parser b) =
+    Parser (fn input =>
+        match (parse pa input){
+            ParseResult x rest => parse (f x) rest;
+            _ => ParseError;
+        }
+    );
+
+# Alternatives. The right parser always restarts from the ORIGINAL input,
+# so a failed left parser never consumes anything (this is the backtracking).
+let orP (pl: Parser a) (pr: Parser a): (Parser a) =
+    Parser ( fn input =>
+        match (parse pl input) {
+            ParseResult x rest => ParseResult x rest;
+            ParseError => parse pr input;
+        }
+    );
+
+let optionalP (pa: Parser a): (Parser (Option a)) = (mapP Some pa) `orP` (pureP None);
+
+let cmpF (f: a -> b) (g: b -> c):(a -> c) = 
+    fn x => g (f x);
+
+# ============================================================
+# Character-level primitives
+# ============================================================
+
+let str_rest (input: String) (i: Int): String =
+    str_slice input (i + 1) (str_len input);
+
+let item: Parser String = 
+    Parser (fn input =>
+        if str_len input == 0 then ParseError else
+        ParseResult (str_at input 0) (str_rest input 0)
+    );
+
+let failP = 
+    Parser ( fn input =>
+        ParseError
+    );
+
+let satisfies (pred: String -> Bool): (Parser String) = 
+    do (bindP) {
+      let! c = item;
+     
+      if pred c then
+        pureP c
+      else
+        failP
+    };
+
+letrec charInPred (chars: String) (c: String): Bool =
+    if str_len chars == 0 then
+        false
+    else
+        (c == str_at chars 0) || (charInPred (str_rest chars 0) c);
+
+let char (wanted: String): (Parser String) =
+    satisfies (fn c => c == wanted);
+
+let charIn (chars: String): (Parser String) =
+    satisfies (charInPred chars);
+
+let digit: Parser String = 
+    satisfies (fn c =>
+        str_ord c >= 48 && str_ord c <= 57);
+
+# exact "abc" matches the literal text abc (nothing is skipped)
+letrec exact (s: String): (Parser String) =
+  if str_len s == 0 then
+    pureP ""
+  else do (bindP) {
+    char (str_at s 0);
+    exact (str_slice s 1 (str_len s));
+    pureP s
+  };
+
+# ============================================================
+# Repetition
+# ============================================================
+
+# zero or more (asterisk). Stops if p succeeds without consuming input,
+# so it can never loop forever.
+letrec manyP (p: Parser a): (Parser [a]) = 
+  Parser (fn input => 
+    match (parse p input) {
+      ParseError =>
+        ParseResult [] input;
+
+      ParseResult x rest =>
+        if str_len rest == str_len input then
+          ParseResult [] input
+        else
+          parse (mapP (fn xs => x :: xs) (manyP p)) rest;
+    });
+ 
+# one or more (plus)
+let someP (p: Parser a): (Parser [a]) = 
+  do (bindP) {
+    let! x = p;
+    let! xs = manyP p;
+    pureP (x :: xs)
+  };
+
+# ============================================================
+# More general combinators
+# ============================================================
+
+# run p, throw its result away, return v instead
+let constP (v: a) (p: Parser b): (Parser a) =
+    mapP (fn _ => v) p;
+
+# run p then q, keep only qs result
+let keepRight (p: Parser a) (q: Parser b): (Parser b) =
+    bindP p (fn _ => q);
+
+# run left, p, right, keep only ps result
+let between (left: Parser a) (right: Parser b) (p: Parser c): (Parser c) =
+    do (bindP) {
+        left;
+        let! x = p;
+        right;
+        pureP x
+    };
+
+let pairP (pa: Parser a) (pb: Parser b): (Parser (Pair a b)) =
+    do (bindP) {
+        let! x = pa;
+        let! y = pb;
+        pureP (PairC x y)
+    };
+
+# one or more p separated by sep (no trailing separator)
+let sepBy1 (p: Parser a) (sep: Parser b): (Parser [a]) =
+    do (bindP) {
+        let! x = p;
+        let! xs = manyP (keepRight sep p);
+        pureP (x :: xs)
+    };
+
+# zero or more p separated by sep
+let sepBy (p: Parser a) (sep: Parser b): (Parser [a]) =
+    orP (sepBy1 p sep) (pureP []);
+
+# try each parser in order, first success wins
+letrec choice (ps: [Parser a]): (Parser a) =
+    match (ps) {
+        [] => Parser (fn input => ParseError);
+        p :: rest => orP p (choice rest);
+    };
+
+# succeeds (consuming nothing) only if p FAILS here
+let notFollowedBy (p: Parser a): (Parser Unit) =
+    Parser (fn input =>
+        match (parse p input) {
+            ParseResult _ _ => ParseError;
+            ParseError => ParseResult unit input;
+        }
+    );
+
+# succeeds only at the very end of the input
+let eof: Parser Unit =
+    Parser (fn input =>
+        if str_len input == 0 then
+            ParseResult unit input
+        else
+            ParseError
+    );
+
+# Fixed point, used to tie the knot for recursive grammar rules.
+letrec fixP (f: (Parser a) -> (Parser a)): (Parser a) =
+    Parser (fn input => parse (f (fixP f)) input);
+
+letrec foldLeft (f: b -> a -> b) (acc: b) (xs: [a]): b =
+    match (xs) {
+        [] => acc;
+        y :: ys => foldLeft f (f acc y) ys;
+    };
+
+# chainl1: operand (opP operand)*  folded to the left.
+#   base turns the first operand into the result type,
+#   step combines (result so far) (operator) (next operand).
+let chainl1 (operand: Parser a) (opP: Parser o) (base: a -> t) (step: t -> o -> a -> t): (Parser t) =
+    do (bindP) {
+        let! first = operand;
+        let! rest = manyP (pairP opP operand);
+        pureP (foldLeft (fn acc => fn pr =>
+                            match (pr) {
+                                PairC o x => step acc o x;
+                            })
+                        (base first)
+                        rest)
+    };
+
+letrec concatAll (xs: [String]): String =
+    match (xs) {
+        [] => "";
+        y :: ys => str_concat y (concatAll ys);
+    };
+
+letrec inList (x: a) (xs: [a]): Bool = 
+    match (xs) {
+        [] => false;
+        y :: ys => (x == y) || (inList x ys);
+    };
+
+# ============================================================
+# Whitespace, comments, tokens
+# ============================================================
+
+let whitespaceChar: Parser String = charIn " \t\r\n";
+
+let notNewline: Parser String =
+    satisfies (fn c => if c == "\n" then false else true);
+
+# // up to (not including) the newline, or to the end of the input
+let lineComment: Parser Unit =
+    do (bindP) {
+        exact "//";
+        manyP notNewline;
+        pureP unit
+    };
+
+let skipItem: Parser Unit =
+    orP (constP unit whitespaceChar) lineComment;
+
+# skips any amount of spaces, tabs, line breaks and comments
+let skip: Parser Unit =
+    constP unit (manyP skipItem);
+
+# token :: Parser a -> Parser a
+# skips whitespace/comments before and after p
+let token (p: Parser a): (Parser a) = 
+  do (bindP) {
+    skip;
+    let! x = p;
+    skip;
+    pureP x
+  };
+
+# symbol :: String -> Parser String
+let symbol (s: String): (Parser String) = 
+    token (exact s);
+
+# ============================================================
+# Identifiers and keywords
+# ============================================================
+
+let lowercaseAlphabet = "abcdefghijklmnopqrstuvwxyz";
+let uppercaseAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+let alphabet = str_concat lowercaseAlphabet uppercaseAlphabet;
+
+let alphabetical: Parser String = charIn alphabet;
+
+# [A-Za-z_]
+let identStart: Parser String = orP alphabetical (char "_");
+# [A-Za-z0-9_]
+let identChar: Parser String = orP identStart digit;
+
+let reserved = ["let", "if", "else", "while", "true", "false", "null", "number", "boolean", "string"];
+
+# fails if the word is reserved
+let checkReserved: (String -> Parser String) = 
+    fn word => if inList word reserved then failP else (pureP word);
+
+let rawIdentifier: Parser String =
+    do (bindP) {
+        let! x = identStart;
+        let! xs = manyP identChar;
+        pureP (concatAll (x :: xs))
+    };
+
+let identifierParser: (Parser Identifier) = 
+    token (mapP IdentifierC (bindP rawIdentifier checkReserved));
+
+# keyword "let" matches let, but not the start of letter
+let keyword (word: String): (Parser String) =
+    token (
+        do (bindP) {
+            exact word;
+            notFollowedBy identChar;
+            pureP word
+        }
+    );
+
+# assignment "=" must not be the start of === or =>
+let assignSign: (Parser String) =
+    token (
+        do (bindP) {
+            exact "=";
+            notFollowedBy (charIn "=>");
+            pureP "="
+        }
+    );
+
+# ============================================================
+# Number literals: [0-9]+(\.[0-9]+)?
+# ============================================================
+
+let digitValue (c: String): Float =
+    if c == "0" then 0.0
+    else if c == "1" then 1.0
+    else if c == "2" then 2.0
+    else if c == "3" then 3.0
+    else if c == "4" then 4.0
+    else if c == "5" then 5.0
+    else if c == "6" then 6.0
+    else if c == "7" then 7.0
+    else if c == "8" then 8.0
+    else 9.0;
+
+# digits before the point, left to right: "123" -> 123.0
+letrec wholeValue (acc: Float) (digits: [String]): Float =
+    match (digits) {
+        [] => acc;
+        c :: rest => wholeValue (acc *. 10.0 +. digitValue c) rest;
+    };
+
+# digits after the point as 0.ddd: "25" -> 0.25
+letrec fracValue (digits: [String]): Float =
+    match (digits) {
+        [] => 0.0;
+        c :: rest => (digitValue c +. fracValue rest) /. 10.0;
+    };
+
+let numberValue (whole: [String]) (frac: (Option [String])): Float =
+    match (frac) {
+        None => wholeValue 0.0 whole;
+        Some ds => (wholeValue 0.0 whole) +. (fracValue ds);
+    };
+
+# a "." not followed by a digit is not part of the number (so 1.x is 1 then .x)
+let numberParser: (Parser Number) =
+    token (
+        do (bindP) {
+            let! whole = someP digit;
+            let! frac = optionalP (keepRight (char ".") (someP digit));
+            pureP (NumberC (numberValue whole frac))
+        }
+    );
+
+# ============================================================
+# String literals
+# ============================================================
+
+let isPlainChar (c: String): Bool =
+    if c == "\"" then false
+    else if c == "\\" then false
+    else if c == "\n" then false
+    else if c == "\r" then false
+    else true;
+
+# backslash followed by one of " \ n r t. Anything else fails.
+let escapeChar: Parser String =
+    do (bindP) {
+        char "\\";
+        let! c = item;
+        if c == "\"" then pureP "\""
+        else if c == "\\" then pureP "\\"
+        else if c == "n" then pureP "\n"
+        else if c == "r" then pureP "\r"
+        else if c == "t" then pureP "\t"
+        else failP
+    };
+
+let stringChar: Parser String =
+    orP escapeChar (satisfies isPlainChar);
+
+let stringParser: (Parser String) =
+    token (
+        do (bindP) {
+            char "\"";
+            let! cs = manyP stringChar;
+            char "\"";
+            pureP (concatAll cs)
+        }
+    );
+
+# ============================================================
+# Types
+# ============================================================
+
+let primitiveTypeP: (Parser PrimitiveType) =
+    choice [
+        constP NumberTypeC (keyword "number"),
+        constP BooleanTypeC (keyword "boolean"),
+        constP StringTypeC (keyword "string"),
+        constP NullTypeC (keyword "null")
+    ];
+
+# Helpers take tp, the recursive Type parser.
+let typeParameterHelperP (tp: Parser Type): (Parser TypeParameter) =
+    do (bindP) {
+        let! name = identifierParser;
+        symbol ":";
+        let! t = tp;
+        pureP (TypeParameterC name t)
+    };
+
+let functionTypeHelperP (tp: Parser Type): (Parser FunctionType) =
+    do (bindP) {
+        symbol "(";
+        let! ps = sepBy (typeParameterHelperP tp) (symbol ",");
+        symbol ")";
+        symbol "=>";
+        let! ret = tp;
+        pureP (FunctionTypeC ps ret)
+    };
+
+let typeFieldHelperP (tp: Parser Type): (Parser TypeField) =
+    do (bindP) {
+        let! name = identifierParser;
+        symbol ":";
+        let! t = tp;
+        pureP (TypeFieldC name t)
+    };
+
+# TypeField (";" TypeField)* ";"?
+let typeFieldsHelperP (tp: Parser Type): (Parser [TypeField]) =
+    do (bindP) {
+        let! first = typeFieldHelperP tp;
+        let! rest = manyP (keepRight (symbol ";") (typeFieldHelperP tp));
+        optionalP (symbol ";");
+        pureP (first :: rest)
+    };
+
+let recordTypeHelperP (tp: Parser Type): (Parser RecordType) =
+    do (bindP) {
+        symbol "{";
+        let! fields = orP (typeFieldsHelperP tp) (pureP []);
+        symbol "}";
+        pureP (RecordTypeC fields)
+    };
+
+let typeBodyHelperP (tp: Parser Type): (Parser Type) =
+    choice [
+        mapP PrimitiveTypeNodeC primitiveTypeP,
+        mapP FunctionTypeNodeC (functionTypeHelperP tp),
+        mapP RecordTypeNodeC (recordTypeHelperP tp)
+    ];
+
+let typeParser: (Parser Type) = fixP typeBodyHelperP;
+
+# Single-argument wrappers: the recursive parser is supplied here once.
+let typeParameterP: (Parser TypeParameter) = typeParameterHelperP typeParser;
+let functionTypeP: (Parser FunctionType) = functionTypeHelperP typeParser;
+let typeFieldP: (Parser TypeField) = typeFieldHelperP typeParser;
+let typeFieldsP: (Parser [TypeField]) = typeFieldsHelperP typeParser;
+let recordTypeP: (Parser RecordType) = recordTypeHelperP typeParser;
+let typeBodyP: (Parser Type) = typeBodyHelperP typeParser;
+
+# ============================================================
+# Expressions
+# Helpers take ep, the recursive Expr parser.
+# ============================================================
+
+# Primary
+
+let parameterP: (Parser Parameter) =
+    do (bindP) {
+        let! name = identifierParser;
+        symbol ":";
+        let! t = typeParser;
+        pureP (ParameterC name t)
+    };
+
+# "(" Parameters? ")" ":" Type "=>" Expr
+# If this fails at any point nothing is consumed, so the parenthesized
+# alternative afterwards still sees the original "(".
+let arrowFunctionHelperP (ep: Parser Expr): (Parser ArrowFunction) =
+    do (bindP) {
+        symbol "(";
+        let! ps = sepBy parameterP (symbol ",");
+        symbol ")";
+        symbol ":";
+        let! ret = typeParser;
+        symbol "=>";
+        let! body = ep;
+        pureP (ArrowFunctionC ps ret body)
+    };
+
+let parenthesizedHelperP (ep: Parser Expr): (Parser Expr) =
+    between (symbol "(") (symbol ")") ep;
+
+let recordFieldHelperP (ep: Parser Expr): (Parser RecordField) =
+    do (bindP) {
+        let! name = identifierParser;
+        symbol ":";
+        let! e = ep;
+        pureP (RecordFieldC name e)
+    };
+
+let recordHelperP (ep: Parser Expr): (Parser Record) =
+    do (bindP) {
+        symbol "{";
+        let! fields = sepBy (recordFieldHelperP ep) (symbol ",");
+        symbol "}";
+        pureP (RecordC fields)
+    };
+
+let primaryHelperP (ep: Parser Expr): (Parser Primary) =
+    choice [
+        mapP ArrowFunctionPrimaryC (arrowFunctionHelperP ep),
+        mapP NumberLiteralC numberParser,
+        mapP StringLiteralC stringParser,
+        constP (BooleanLiteralC true) (keyword "true"),
+        constP (BooleanLiteralC false) (keyword "false"),
+        constP (NullLiteralC Null) (keyword "null"),
+        mapP IdentifierPrimaryC identifierParser,
+        mapP ParenthesizedC (parenthesizedHelperP ep),
+        mapP RecordPrimaryC (recordHelperP ep)
+    ];
+
+# Postfix ::= Primary (CallSuffix | FieldSuffix)*
+let callSuffixHelperP (ep: Parser Expr): (Parser PostfixSuffix) =
+    mapP (fn args => CallSuffixNodeC (CallSuffixC args))
+         (between (symbol "(") (symbol ")") (sepBy ep (symbol ",")));
+
+let fieldSuffixP: (Parser PostfixSuffix) =
+    mapP (fn name => FieldSuffixNodeC (FieldSuffixC name))
+         (keepRight (symbol ".") identifierParser);
+
+let postfixHelperP (ep: Parser Expr): (Parser Postfix) =
+    do (bindP) {
+        let! prim = primaryHelperP ep;
+        let! suffixes = manyP (orP (callSuffixHelperP ep) fieldSuffixP);
+        pureP (PostfixC prim suffixes)
+    };
+
+# Unary ::= ("!" | "-") Unary | Postfix
+let unaryHelperP (ep: Parser Expr): (Parser Unary) =
+    fixP (fn self =>
+        choice [
+            mapP LogicalNotC (keepRight (symbol "!") self),
+            mapP ArithmeticNegateC (keepRight (symbol "-") self),
+            mapP UnaryPostfixC (postfixHelperP ep)
+        ]
+    );
+
+# Every binary level is Operand (op Operand)* folded to the left
+# (so a - b - c is (a - b) - c).
+
+# Multiplication ::= Unary (("*" | "/") Unary)*
+let multiplicationOpP: (Parser MultiplicationOp) =
+    choice [
+        constP MultiplyOpC (symbol "*"),
+        constP DivideOpC (symbol "/")
+    ];
+
+let multiplicationHelperP (ep: Parser Expr): (Parser Multiplication) =
+    chainl1 (unaryHelperP ep) multiplicationOpP
+        MultiplicationBaseC
+        (fn acc => fn o => fn u => MultiplicationC acc o u);
+
+# Addition ::= Multiplication (("+" | "-") Multiplication)*
+let additionOpP: (Parser AdditionOp) =
+    choice [
+        constP AddOpC (symbol "+"),
+        constP SubtractOpC (symbol "-")
+    ];
+
+let additionHelperP (ep: Parser Expr): (Parser Addition) =
+    chainl1 (multiplicationHelperP ep) additionOpP
+        AdditionBaseC
+        (fn acc => fn o => fn m => AdditionC acc o m);
+
+# Comparison ::= Addition (("<" | "<=" | ">" | ">=") Addition)*
+# longest spelling first, so "<=" is never read as "<" then "="
+let comparisonOpP: (Parser ComparisonOp) =
+    choice [
+        constP LessOrEqualOpC (symbol "<="),
+        constP GreaterOrEqualOpC (symbol ">="),
+        constP LessThanOpC (symbol "<"),
+        constP GreaterThanOpC (symbol ">")
+    ];
+
+let comparisonHelperP (ep: Parser Expr): (Parser Comparison) =
+    chainl1 (additionHelperP ep) comparisonOpP
+        ComparisonBaseC
+        (fn acc => fn o => fn a => ComparisonC acc o a);
+
+# Equality ::= Comparison (("===" | "!==") Comparison)*
+let equalityOpP: (Parser EqualityOp) =
+    choice [
+        constP StrictEqualOpC (symbol "==="),
+        constP StrictNotEqualOpC (symbol "!==")
+    ];
+
+let equalityHelperP (ep: Parser Expr): (Parser Equality) =
+    chainl1 (comparisonHelperP ep) equalityOpP
+        EqualityBaseC
+        (fn acc => fn o => fn c => EqualityC acc o c);
+
+# LogicalAnd ::= Equality ("&&" Equality)*
+# (no operator value to keep, so the operator parser returns unit)
+let logicalAndHelperP (ep: Parser Expr): (Parser LogicalAnd) =
+    chainl1 (equalityHelperP ep) (constP unit (symbol "&&"))
+        LogicalAndBaseC
+        (fn acc => fn _ => fn e => LogicalAndC acc e);
+
+# LogicalOr ::= LogicalAnd ("||" LogicalAnd)*
+let logicalOrHelperP (ep: Parser Expr): (Parser LogicalOr) =
+    chainl1 (logicalAndHelperP ep) (constP unit (symbol "||"))
+        LogicalOrBaseC
+        (fn acc => fn _ => fn a => LogicalOrC acc a);
+
+# Assignment ::= Identifier "=" Assignment | LogicalOr
+# The assignment alternative only succeeds if BOTH the identifier and "="
+# match; otherwise nothing is consumed and LogicalOr is tried from the start.
+let assignmentHelperP (ep: Parser Expr): (Parser Assignment) =
+    fixP (fn self =>
+        orP
+            (do (bindP) {
+                let! name = identifierParser;
+                assignSign;
+                let! rhs = self;
+                pureP (AssignC name rhs)
+            })
+            (mapP LogicalOrNodeC (logicalOrHelperP ep))
+    );
+
+let exprParser: (Parser Expr) =
+    fixP (fn ep => mapP ExprC (assignmentHelperP ep));
+
+# Single-argument wrappers: callers no longer need to supply exprParser.
+let arrowFunctionP: (Parser ArrowFunction) = arrowFunctionHelperP exprParser;
+let parenthesizedP: (Parser Expr) = parenthesizedHelperP exprParser;
+let recordFieldP: (Parser RecordField) = recordFieldHelperP exprParser;
+let recordP: (Parser Record) = recordHelperP exprParser;
+let primaryP: (Parser Primary) = primaryHelperP exprParser;
+let callSuffixP: (Parser PostfixSuffix) = callSuffixHelperP exprParser;
+let postfixP: (Parser Postfix) = postfixHelperP exprParser;
+let unaryP: (Parser Unary) = unaryHelperP exprParser;
+let multiplicationP: (Parser Multiplication) = multiplicationHelperP exprParser;
+let additionP: (Parser Addition) = additionHelperP exprParser;
+let comparisonP: (Parser Comparison) = comparisonHelperP exprParser;
+let equalityP: (Parser Equality) = equalityHelperP exprParser;
+let logicalAndP: (Parser LogicalAnd) = logicalAndHelperP exprParser;
+let logicalOrP: (Parser LogicalOr) = logicalOrHelperP exprParser;
+let assignmentP: (Parser Assignment) = assignmentHelperP exprParser;
+
+# ============================================================
+# Statements
+# Helpers that contain statements take sp, the recursive Statement parser.
+# ============================================================
+
+let typeAnnParser: (Parser TypeAnn) =
+    mapP TypeAnnC (keepRight (symbol ":") typeParser);
+
+let letStmtParser: (Parser LetStmt) =
+    do (bindP) {
+        keyword "let";
+
+        let! name = identifierParser;
+        let! annotation = optionalP typeAnnParser;
+
+        assignSign;
+
+        let! e = exprParser;
+
+        symbol ";";
+
+        pureP (LetStmtC name annotation e)
+    };
+
+let blockHelperP (sp: Parser Statement): (Parser Block) =
+    do (bindP) {
+        symbol "{";
+        let! stmts = manyP sp;
+        symbol "}";
+
+        pureP (BlockC stmts)
+    };
+
+let ifStmtHelperP (sp: Parser Statement): (Parser IfStmt) =
+    do (bindP) {
+        keyword "if";
+
+        symbol "(";
+        let! test = exprParser;
+        symbol ")";
+
+        let! thenBlock = blockHelperP sp;
+
+        let! elseBlock = optionalP (keepRight (keyword "else") (blockHelperP sp));
+
+        pureP (IfStmtC test thenBlock elseBlock)
+    };
+
+let whileStmtHelperP (sp: Parser Statement): (Parser WhileStmt) =
+    do (bindP) {
+        keyword "while";
+
+        symbol "(";
+        let! test = exprParser;
+        symbol ")";
+
+        let! body = blockHelperP sp;
+
+        pureP (WhileStmtC test body)
+    };
+
+# A leading "{" at statement position is always a block, never a record,
+# so an expression statement may not start with "{".
+let exprStmtParser: (Parser ExprStmt) =
+    do (bindP) {
+        notFollowedBy (symbol "{");
+        let! e = exprParser;
+        symbol ";";
+
+        pureP (ExprStmtC e)
+    };
+
+let statementHelperP (sp: Parser Statement): (Parser Statement) =
+    choice [
+        mapP LetStmtNodeC letStmtParser,
+        mapP IfStmtNodeC (ifStmtHelperP sp),
+        mapP WhileStmtNodeC (whileStmtHelperP sp),
+        mapP BlockStmtC (blockHelperP sp),
+        mapP ExprStmtNodeC exprStmtParser
+    ];
+
+let statementParser: (Parser Statement) = fixP statementHelperP;
+
+# Single-argument wrappers for parsing statements and blocks.
+let blockParser: (Parser Block) = blockHelperP statementParser;
+let ifStmtParser: (Parser IfStmt) = ifStmtHelperP statementParser;
+let whileStmtParser: (Parser WhileStmt) = whileStmtHelperP statementParser;
+#let statementP: (Parser Statement) = statementHelperP statementParser;
+
+# ============================================================
+# Program ::= Statement* EOF
+# ============================================================
+
+let programParser: (Parser Program) = 
+    do (bindP) {
+        skip;
+        let! stmts = manyP statementParser;
+        eof;
+
+        pureP (ProgramC stmts)
+    };
+
+# Convenience: run the whole parser on a source string.
+let parseProgram (source: String): (ParseResult Program) =
+    parse programParser source;
+
+let dummy: IO Unit = pureIO unit;
+let main = dummy;

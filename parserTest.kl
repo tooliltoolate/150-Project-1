@@ -1,0 +1,34 @@
+include "parser.kl";
+
+let test1 = "
+let n: number = 5;
+let result = 1;
+while (n > 1) {
+  result = result * n;
+  n = n - 1;
+}
+";
+
+let test2 = "
+let n: number = 5;
+";
+
+
+let test3 = "
+let n: number = 5
+";
+
+let printIO = 
+  fn x => outputLnIO (show x);
+
+let newline = outputLnIO "";
+
+let main = 
+  do (bindIO) {
+    printIO (parseProgram test2);
+    newline;
+    printIO (parseProgram test3);
+  
+    pureIO unit
+  
+  };
